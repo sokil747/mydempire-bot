@@ -2438,6 +2438,14 @@ async def cmd_stats(message: Message) -> None:
     await _safe_reply(message, text or "Statistics gathering is disabled.")
 
 
+def _stats_with_iib(stats: dict, settlement: dict | None) -> dict:
+    """Merge the recorded IIB settlement (if any) into the daily stats."""
+    stats["iibTargetIndustry"] = (settlement or {}).get("industry", "")
+    emp = (settlement or {}).get("emp")
+    stats["iibEmpEarned"] = emp if emp not in (None, "") else ""
+    return stats
+
+
 async def _run_stats_to_sheet() -> str:
     """Gather all statistics and write today's row to the Google Sheet.
 
@@ -2446,7 +2454,7 @@ async def _run_stats_to_sheet() -> str:
     """
     from stats import run_stats_task
 
-    stats = await run_stats_task(api)
+    stats = _stats_with_iib(await run_stats_task(api), scheduler.get_data("iib_settlement"))
     if not stats:
         return ""
     return "=== Statistics ===\n" + "\n".join(

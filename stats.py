@@ -56,6 +56,7 @@ async def gather_stats(api) -> dict:
         "activeFactories": int(gstats.get("activeFactories") or 0),
         "buildingFactories": int(gstats.get("buildingFactories") or 0),
         "inactiveFactories": int(gstats.get("inactiveFactories") or 0),
+        # IIB settlement columns are filled by main._stats_with_iib.
     }
 
 
@@ -79,6 +80,9 @@ def write_daily_row(stats: dict) -> None:
         "Active factories",
         "Building factories",
         "Inactive factories",
+        "IIB target industry",
+        "IIB week profit (IIC)",
+        "IIB EMP earned",
     ]
     row = [
         stats["date"],
@@ -90,6 +94,9 @@ def write_daily_row(stats: dict) -> None:
         stats["activeFactories"],
         stats["buildingFactories"],
         stats["inactiveFactories"],
+        stats.get("iibTargetIndustry", ""),
+        stats.get("iibWeekProfitIic", ""),
+        stats.get("iibEmpEarned", ""),
     ]
 
     client = _sheet_client()
