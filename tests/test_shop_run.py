@@ -44,7 +44,7 @@ class FakeClient:
 
     async def empire_overview(self, username):
         self.calls.append(("overview", username))
-        if self.overview_after is not None:
+        if self.calls.count(("overview", username)) > 1 and self.overview_after is not None:
             return self.overview_after
         return self.overview
 

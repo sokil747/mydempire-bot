@@ -210,7 +210,7 @@ async def run_pack_check(client, username: str) -> str | None:
         if not status.enabled or status.purchasable <= 0:
             return None
         emp, smp, fragments = parse_balances(await client.foundry_balances(username))
-        qty = affordable_quantity(status, emp, smp, fragments, _PACK_MAX())
+        qty = affordable_quantity(status, emp, smp, fragments, _pack_max())
         if qty <= 0:
             return None
     except Exception as exc:  # noqa: BLE001
