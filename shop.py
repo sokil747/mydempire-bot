@@ -252,3 +252,29 @@ async def run_pack_check(client, username: str) -> str | None:
 
     text = "\n".join(lines).strip()
     return f"=== Writ pack ===\n{text}" if text else None
+
+
+async def status_text(client, username: str) -> str:
+    """Status + balances + what the bot would buy right now (/packs)."""
+    try:
+        status = parse_pack_status(await client.writ_pack_status(username))
+        emp, smp, fragments = parse_balances(await client.foundry_balances(username))
+    except Exception as exc:  # noqa: BLE001
+        return f"=== Writ pack ===\nStatus unavailable: {exc}"
+    if not status.enabled:
+        return "=== Writ pack ===\nWrit pack purchases are currently closed."
+    cfg = status
+    need = f"{cfg.emp_cost} EMP + {cfg.smp_cost} SMP + {cfg.fragment_cost} Fragment"
+    qty = affordable_quantity(status, emp, smp, fragments, _pack_max())
+    lines = [
+        f"Batch stock: {cfg.batch_remaining} remaining · "
+        f"purchasable now: {status.purchasable} "
+        f"(30-day cap {status.raw.get('purchasesLast30Days', '?')}/"
+        f"{status.raw.get('playerLimit', '?')}, eligible writs "
+        f"{status.raw.get('eligibleWritCount', '?')})",
+        f"Balances: EMP {emp:.2f} · SMP {smp:.0f} · Fragments {fragments:.0f}",
+        f"Recipe per pack: {need}",
+        (f"Bot would buy {qty} pack(s) this hour."
+         if qty else "Not affordable yet — the bot waits until resources cover the recipe."),
+    ]
+    return "=== Writ pack ===\n" + "\n".join(lines)

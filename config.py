@@ -125,3 +125,10 @@ IIB_TARGET_INDUSTRY = os.getenv("IIB_TARGET_INDUSTRY", "auto").strip().lower()
 IIB_SCORE_UPDATES = int(os.getenv("IIB_SCORE_UPDATES", "36"))
 # Local CSV mirror of /history rows ("" → logs/iib_history.csv).
 IIB_HISTORY_CSV = os.getenv("IIB_HISTORY_CSV", "").strip()
+
+# ---- Shop: Limited Writ Pack batch ----
+# Auto-buy packs for 500 EMP + 3 SMP + 1 Fragment when affordable (no HIVE),
+# then open them and report drops. Purchase caps: status.purchasable and
+# PACK_MAX_PER_TICK per request; batch stock from the backend.
+PACK_BUY_AUTO = _opt_bool("PACK_BUY_AUTO", True)
+PACK_MAX_PER_TICK = int(os.getenv("PACK_MAX_PER_TICK", "3"))

@@ -15,6 +15,7 @@ from aiogram.types import Message
 import config
 import intervals
 import scheduler
+import shop
 from formatters import (
     _int,
     _num,
@@ -142,6 +143,7 @@ async def cmd_start(message: Message) -> None:
         "/bank - Imperial Bank status + make today's Treasury Draw\n"
         "/diwali - Diwali festival: status + submit today's basket\n"
         "/iib - Industrial Investment Board position + week status\n"
+        "/packs - Writ pack batch: status + auto-buy outlook\n"
         "/publish - publish Daily Empire Report on Hive + claim reward\n"
         "/report - show today's activity report\n"
         "/help - this message",
@@ -1577,6 +1579,20 @@ async def cmd_iib(message: Message) -> None:
         await _safe_reply(message, f"Status unavailable: {exc}")
 
 
+@dp.message(Command("packs"))
+async def cmd_packs(message: Message) -> None:
+    """Writ pack batch status + auto-buy outlook."""
+    try:
+        await message.bot.send_chat_action(
+            chat_id=message.chat.id, action=ChatAction.TYPING
+        )
+        text = await shop.status_text(api, config.HIVE_USERNAME)
+        await _reply(message, html.escape(text))
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("packs command failed: %s", exc)
+        await _safe_reply(message, f"Status unavailable: {exc}")
+
+
 @dp.message(Command("diwali"))
 async def cmd_diwali(message: Message) -> None:
     """Diwali status + submit today's basket."""
@@ -1653,6 +1669,28 @@ async def _check_redeem_auto() -> None:
         await _auto_redeem_goods()
     except Exception as exc:  # noqa: BLE001
         logger.warning("hourly auto-redeem failed: %s", exc)
+
+
+async def _check_pack_auto() -> None:
+    """Hourly: buy Writ packs when affordable, open them, report drops."""
+    if not config.PACK_BUY_AUTO:
+        return
+    last = scheduler.get_planned("pack_last_check")
+    now = datetime.now(timezone.utc)
+    if last is not None and (now - last).total_seconds() < intervals.PACK_CHECK_INTERVAL_SECONDS:
+        return
+    scheduler.set_planned("pack_last_check", now)
+    try:
+        text = await shop.run_pack_check(api, config.HIVE_USERNAME)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("pack auto check failed: %s", exc)
+        return
+    if not text:
+        return
+    if "Purchase failed" in text or "Status check failed" in text:
+        logger.warning("pack auto: %s", text)
+        return
+    await _notify(text)
 
 
 async def _check_iib_auto() -> None:
@@ -2795,6 +2833,10 @@ async def _scheduler_loop() -> None:
             await _check_iib_auto()
         except Exception as exc:  # noqa: BLE001
             logger.warning("iib auto check failed: %s", exc)
+        try:
+            await _check_pack_auto()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("pack auto check failed: %s", exc)
         await asyncio.sleep(intervals.GOODS_SCHEDULER_REFRESH_SECONDS)
 
 

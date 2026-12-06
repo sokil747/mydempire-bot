@@ -119,3 +119,7 @@ IIB_TICK_GAP_SECONDS = 15 * 60
 IIB_GRANT_MAX_ATTEMPTS = 8
 # How often the scheduler loop checks for an IIB weekly settlement.
 IIB_SETTLE_CHECK_SECONDS = 60 * 60
+
+# ---- Shop: Limited Writ Pack batch ----
+# Hourly: afford-check → buy (one POST) → open sealed packs → report drops.
+PACK_CHECK_INTERVAL_SECONDS = 60 * 60
