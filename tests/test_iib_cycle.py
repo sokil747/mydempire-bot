@@ -176,7 +176,7 @@ def test_settlement_text_no_row():
 
 def test_micro_formatting():
     # board display semantics: micro units → IIC with 3-dp rounding carry
-    assert iib._micro("1234567890") == "1234.572"
+    assert iib._micro("1234567890") == "1234.568"
     assert iib._micro("999000000") == "999"
     assert iib._micro("999999940") == "1000"  # rounding carries into the integer
     assert iib._micro(None) == "?"
