@@ -109,3 +109,13 @@ DIWALI_CHECK_INTERVAL_SECONDS = 60 * 60
 
 # How often the scheduler loop burns available goods into the redemption cycle.
 REDEEM_CHECK_INTERVAL_SECONDS = 60 * 60
+
+# ---- Industrial Investment Board (IIB) ----
+# Market updates land every ~2h; fetch history a bit after to not race them.
+IIB_CHECK_MIN_SECONDS = 2 * 3600 + 60
+# Min gap between API-touching IIB actions within one week attempt cycle.
+IIB_TICK_GAP_SECONDS = 15 * 60
+# Give the free grant this many attempts to appear after Monday 00:00 UTC.
+IIB_GRANT_MAX_ATTEMPTS = 8
+# How often the scheduler loop checks for an IIB weekly settlement.
+IIB_SETTLE_CHECK_SECONDS = 60 * 60

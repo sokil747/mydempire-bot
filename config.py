@@ -111,3 +111,17 @@ DAILY_LOG_TIME = os.getenv("DAILY_LOG_TIME", "23:58")
 DIWALI_MIN_GOODS = int(os.getenv("DIWALI_MIN_GOODS", "3"))
 DIWALI_MIN_PV = float(os.getenv("DIWALI_MIN_PV", "500"))
 DIWALI_AFTER_CLAIM_DELAY_SECONDS = int(os.getenv("DIWALI_AFTER_CLAIM_DELAY_SECONDS", "10"))
+
+# ---- Industrial Investment Board (IIB) ----
+# Weekly free-IIC automation (spec: docs/superpowers/specs/2026-12-06-iib-free-iic-steering-design.md).
+# HIVE is never spent on IIC; only the free weekly grant is invested.
+IIB_ENABLED = _opt_bool("IIB_ENABLED", True)
+# Industry choice for the free 1,000 IIC: "auto" picks the industry with the
+# strongest deterministic (non-random) market drift over the last
+# IIB_SCORE_UPDATES published updates; or pin one of
+# food / textile / pharma / chemical / supermarket.
+IIB_TARGET_INDUSTRY = os.getenv("IIB_TARGET_INDUSTRY", "auto").strip().lower()
+# How many recent 2h updates feed the deterministic-drift score (36 ≈ 3 days).
+IIB_SCORE_UPDATES = int(os.getenv("IIB_SCORE_UPDATES", "36"))
+# Local CSV mirror of /history rows ("" → logs/iib_history.csv).
+IIB_HISTORY_CSV = os.getenv("IIB_HISTORY_CSV", "").strip()
