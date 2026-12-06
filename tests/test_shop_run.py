@@ -93,6 +93,50 @@ def test_purchase_called_once_per_tick():
     assert c.calls.count(("purchase", "bob")) == 1
 
 
+def test_run_pack_check_opens_leftovers_when_not_affordable():
+    """Packs sealed from an earlier tick must open even when EMP dried up."""
+    c = FakeClient()
+    c.balances = dict(POOR)   # 0 EMP / 3 SMP / 0 fragments → unaffordable
+    c.sealed = 1
+    text = asyncio.run(run_pack_check(c, "bob"))
+    assert text is not None
+    assert "Pack opened" in text
+    assert not any(name == "purchase" for name, _ in c.calls)
+
+
+def test_run_pack_check_idle_returns_none_when_nothing_to_do():
+    c = FakeClient()
+    c.balances = dict(POOR)
+    c.sealed = 0
+    assert asyncio.run(run_pack_check(c, "bob")) is None
+
+
+def test_run_pack_check_purchase_credit_lag_noted():
+    """Purchase POST lands but unopened-packs still reads 0 → say so."""
+    c = FakeClient()
+    c.sealed = 0
+    text = asyncio.run(run_pack_check(c, "bob"))
+    assert c.purchases == [2]
+    assert "next hourly check" in text
+
+
+def test_status_text_disabled_shows_sealed():
+    import shop
+
+    class C:
+        async def writ_pack_status(self, username):
+            return dict(STATUS_DISABLED)
+
+        async def foundry_balances(self, username):
+            return dict(POOR)
+
+        async def unopened_packs(self, username):
+            return {"username": username, "totalUnopenedPacks": 2}
+
+    text = asyncio.run(shop.status_text(C(), "bob"))
+    assert "2" in text and "sealed" in text.lower()
+
+
 def test_run_pack_check_insufficient_funds_retry():
     c = FakeClient()
     c.fail_purchase = True

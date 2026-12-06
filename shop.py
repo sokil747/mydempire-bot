@@ -207,23 +207,38 @@ async def run_pack_check(client, username: str) -> str | None:
     """
     try:
         status = parse_pack_status(await client.writ_pack_status(username))
-        if not status.enabled or status.purchasable <= 0:
+        if not status.enabled:
             return None
         emp, smp, fragments = parse_balances(await client.foundry_balances(username))
         qty = affordable_quantity(status, emp, smp, fragments, _pack_max())
-        if qty <= 0:
-            return None
     except Exception as exc:  # noqa: BLE001
         return f"=== Writ pack ===\nStatus check failed: {exc}"
 
-    # snapshot lands BEFORE buying so pack lands can be diffed afterwards
-    before_lands: dict[int, str] = {}
-    try:
-        before_lands = land_tiers(await client.empire_overview(username))
-    except Exception:  # noqa: BLE001
-        before_lands = {}
+    if not status.enabled:
+        return None
+
+    # not affordable / zero purchasable: still unveil sealed leftovers so
+    # packs bought in a previous tick never sit sealed for days while
+    # resources rebuild (+1 GET per idle tick)
+    if qty <= 0 or status.purchasable <= 0:
+        try:
+            open_lines = await open_sealed(client, username, max_opens=PACK_MAX_PER_TICK_LIMIT)
+        except Exception as exc:  # noqa: BLE001
+            return f"=== Writ pack ===\nOpen check failed: {exc}"
+        if not open_lines:
+            return None
+        text = "\n".join(open_lines).strip()
+        return f"=== Writ pack ===\nUnsealing leftover packs while resources rebuild:\n{text}"
 
     try:
+        # land snapshot BEFORE buying so pack lands can be diffed afterwards
+        before_ok = True
+        try:
+            before_lands = land_tiers(await client.empire_overview(username))
+        except Exception:  # noqa: BLE001
+            before_ok = False
+            before_lands = {}
+
         result = await client.writ_pack_purchase(username, qty)
     except Exception as exc:  # noqa: BLE001
         # backend revalidates funds (e.g. "Insufficient EMP balance"): surface
@@ -237,18 +252,23 @@ async def run_pack_check(client, username: str) -> str | None:
             client, username, max_opens=PACK_MAX_PER_TICK_LIMIT
         )
         lines.extend(open_lines)
+        if not open_lines:
+            # credit lag: purchase succeeded, contents not queryable yet
+            lines.append("Packs will open on the next hourly check once credited.")
     except Exception as exc:  # noqa: BLE001
         lines.append(f"Open failed: {exc}")
 
-    # land diff after opening (best effort)
-    try:
-        after = land_tiers(await client.empire_overview(username))
-        for lid in sorted(diff_lands(set(before_lands), set(after))):
-            tier = after.get(lid) or "?"
-            lines.append(f"New land: {tier} land_id {lid} — factories flow "
-                         "into normal automation (maintenance/claims/fulfillment)")
-    except Exception:  # noqa: BLE001
-        pass
+    # land diff after opening (best effort; skipped when the snapshot failed —
+    # an empty diff must never report every existing land as new)
+    if before_ok:
+        try:
+            after = land_tiers(await client.empire_overview(username))
+            for lid in sorted(diff_lands(set(before_lands), set(after))):
+                tier = after.get(lid) or "?"
+                lines.append(f"New land: {tier} land_id {lid} — factories flow "
+                             "into normal automation (maintenance/claims/fulfillment)")
+        except Exception:  # noqa: BLE001
+            pass
 
     text = "\n".join(lines).strip()
     return f"=== Writ pack ===\n{text}" if text else None
@@ -256,13 +276,22 @@ async def run_pack_check(client, username: str) -> str | None:
 
 async def status_text(client, username: str) -> str:
     """Status + balances + what the bot would buy right now (/packs)."""
+    sealed_line = ""
+    try:
+        sealed = await client.unopened_packs(username)
+        n = _int((sealed or {}).get("totalUnopenedPacks"))
+        if n > 0:
+            sealed_line = f"\nSealed packs waiting to open: {n} (next hourly check)"
+    except Exception:  # noqa: BLE001
+        sealed_line = ""
     try:
         status = parse_pack_status(await client.writ_pack_status(username))
         emp, smp, fragments = parse_balances(await client.foundry_balances(username))
     except Exception as exc:  # noqa: BLE001
-        return f"=== Writ pack ===\nStatus unavailable: {exc}"
+        return f"=== Writ pack ===\nStatus unavailable: {exc}{sealed_line}"
     if not status.enabled:
-        return "=== Writ pack ===\nWrit pack purchases are currently closed."
+        return ("=== Writ pack ===\nWrit pack purchases are currently closed."
+                + sealed_line)
     cfg = status
     need = f"{cfg.emp_cost} EMP + {cfg.smp_cost} SMP + {cfg.fragment_cost} Fragment"
     qty = affordable_quantity(status, emp, smp, fragments, _pack_max())
@@ -277,4 +306,4 @@ async def status_text(client, username: str) -> str:
         (f"Bot would buy {qty} pack(s) this hour."
          if qty else "Not affordable yet — the bot waits until resources cover the recipe."),
     ]
-    return "=== Writ pack ===\n" + "\n".join(lines)
+    return "=== Writ pack ===\n" + "\n".join(lines) + sealed_line
