@@ -252,3 +252,50 @@ def week_of(now_utc: datetime) -> str:
 
 def needs_weekly_action(market_week_id: str, invested_week_ids: set[str]) -> bool:
     return market_week_id not in (invested_week_ids or set())
+
+
+def order_by_industry(items: list[dict], target: str | None) -> list[dict]:
+    """Target-industry goods first (both groups PV-descending).
+
+    Pure copy: the input list and item dicts are untouched. Ordering inside
+    a single burn request does not change game totals — this prepares
+    partial-burn steering modes and reads naturally in the Telegram output.
+    """
+    target = _norm(target)
+    if target not in INDUSTRIES:
+        return list(items)
+
+    def _pv(item: dict) -> float:
+        try:
+            return float(item.get("final_value") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    first = sorted((i for i in items if _norm(i.get("industry")) == target),
+                   key=_pv, reverse=True)
+    rest = sorted((i for i in items if _norm(i.get("industry")) != target),
+                  key=_pv, reverse=True)
+    return first + rest
+
+
+def pv_by_industry(items: list[dict]) -> dict[str, float]:
+    """Sum of final_value per (lowercased) industry."""
+    out: dict[str, float] = {}
+    for item in items or []:
+        industry = _norm(item.get("industry"))
+        if not industry:
+            continue
+        try:
+            pv = float(item.get("final_value") or 0)
+        except (TypeError, ValueError):
+            continue
+        out[industry] = out.get(industry, 0.0) + pv
+    return out
+
+
+def burn_summary(items: list[dict], target: str | None) -> str:
+    """One measurement line for the Telegram redeem output."""
+    pv = pv_by_industry(items)
+    parts = [f"{ind} {pv[ind]:.0f}" for ind in sorted(pv)]
+    target = _norm(target) or "-"
+    return "Burned PV: " + (" · ".join(parts) if parts else "none") + f" · target={target}"
