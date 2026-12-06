@@ -15,6 +15,9 @@ import intervals
 TIMEOUT = aiohttp.ClientTimeout(total=intervals.API_TIMEOUT_SECONDS)
 _TOKEN_FILE = Path(__file__).resolve().parent / ".mde_token.json"
 
+# REST prefix of the Industrial Investment Board (web board js/iib-board.js).
+IIB_BASE = "/api/iib/v2"
+
 logger = logging.getLogger("mde_bot.api")
 
 
@@ -564,6 +567,43 @@ class MydEmpireClient:
                 "x-mde-actor": username,
             },
             json={"special_industry_id": special_industry_id},
+        )
+
+    # ---- Industrial Investment Board (/api/iib/v2) ----
+    # NOTE: intentionally NO /trade or purchase wrappers — the bot never
+    # spends HIVE on IIC (spec non-goal).
+
+    async def iib_market(self) -> dict:
+        return await self.get_json(f"{IIB_BASE}/market")
+
+    async def iib_history(self) -> dict:
+        return await self.get_json(f"{IIB_BASE}/history")
+
+    async def iib_leaderboard(self) -> dict:
+        return await self.get_json(f"{IIB_BASE}/leaderboard")
+
+    async def iib_investments(self) -> dict:
+        return await self.get_json(f"{IIB_BASE}/investments")
+
+    async def iib_eligibility(self, username: str) -> dict:
+        return await self.get_json(
+            f"{IIB_BASE}/eligibility",
+            headers={"x-mde-actor": username},
+        )
+
+    async def iib_dashboard(self, username: str) -> dict:
+        return await self.get_json(
+            f"{IIB_BASE}/dashboard",
+            headers={"x-mde-actor": username},
+        )
+
+    async def iib_enroll(self, username: str) -> dict:
+        return await self.post_json(f"{IIB_BASE}/enroll", {"username": username})
+
+    async def iib_free_invest(self, username: str, industry: str) -> dict:
+        return await self.post_json(
+            f"{IIB_BASE}/free-investment",
+            {"username": username, "industry": industry},
         )
 
     async def close(self) -> None:
