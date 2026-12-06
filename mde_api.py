@@ -606,6 +606,37 @@ class MydEmpireClient:
             {"username": username, "industry": industry},
         )
 
+    # ---- Shop: Limited Writ Pack batch ----
+    # NOTE: no Genesis/HIVE purchase or EMP-order wrappers exist here — the
+    # bot never spends HIVE (spec non-goal).
+
+    async def writ_pack_status(self, username: str) -> dict:
+        return await self.get_json(
+            f"/player/{username}/emp-writ-pack/status",
+            headers={"x-mde-actor": username},
+        )
+
+    async def writ_pack_purchase(self, username: str, quantity: int) -> dict:
+        return await self.post_json(
+            "/emp-writ-pack/purchase",
+            {"username": username, "quantity": int(quantity)},
+        )
+
+    async def unopened_packs(self, username: str) -> dict:
+        return await self.get_json(
+            f"/player/{username}/unopened-packs",
+            headers={"x-mde-actor": username},
+        )
+
+    async def open_pack(self, username: str) -> dict:
+        return await self.post_json("/open-pack", {"username": username})
+
+    async def foundry_balances(self, username: str) -> dict:
+        return await self.get_json(
+            f"/player/{username}/foundry-balances",
+            headers={"x-mde-actor": username},
+        )
+
     async def close(self) -> None:
         if self._session is not None and not self._session.closed:
             await self._session.close()
