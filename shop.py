@@ -9,7 +9,13 @@ HIVE never enters this path (spec non-goal).
 
 from dataclasses import dataclass
 
+import config
+
 PACK_MAX_PER_TICK_LIMIT = 6  # open-calls cap per tick (safety, not a cost)
+
+def _pack_max() -> int:
+    """Packs per purchase request; falls back to 3 before config lands."""
+    return max(1, int(getattr(config, "PACK_MAX_PER_TICK", 3)))
 
 
 @dataclass
@@ -100,9 +106,14 @@ def affordable_quantity(
 
 def land_ids(overview: dict) -> set[int]:
     """int land_id set from an empire-overview payload (shape-tolerant)."""
+    return set(land_tiers(overview))
+
+
+def land_tiers(overview: dict) -> dict[int, str]:
+    """{land_id: land_tier} from an empire-overview payload (safe)."""
     if not isinstance(overview, dict):
-        return set()
-    out: set[int] = set()
+        return {}
+    out: dict[int, str] = {}
     for land in (overview.get("lands") or []):
         if not isinstance(land, dict):
             continue
@@ -110,7 +121,7 @@ def land_ids(overview: dict) -> set[int]:
         if lid is None:
             continue
         try:
-            out.add(int(lid))
+            out[int(lid)] = str(land.get("land_tier") or "?").strip().upper() or "?"
         except (TypeError, ValueError):
             continue
     return out
@@ -184,3 +195,60 @@ async def open_sealed(client, username: str, max_opens: int = 6) -> list[str]:
             break
         summaries.append(summarize_open_response(opened))
     return summaries
+
+
+# ---------------------------------------------------------------------------
+
+
+async def run_pack_check(client, username: str) -> str | None:
+    """One hourly cycle: afford check → buy (one POST) → open → report.
+
+    Returns Telegram text or None when nothing happened. Never raises.
+    """
+    try:
+        status = parse_pack_status(await client.writ_pack_status(username))
+        if not status.enabled or status.purchasable <= 0:
+            return None
+        emp, smp, fragments = parse_balances(await client.foundry_balances(username))
+        qty = affordable_quantity(status, emp, smp, fragments, _PACK_MAX())
+        if qty <= 0:
+            return None
+    except Exception as exc:  # noqa: BLE001
+        return f"=== Writ pack ===\nStatus check failed: {exc}"
+
+    # snapshot lands BEFORE buying so pack lands can be diffed afterwards
+    before_lands: dict[int, str] = {}
+    try:
+        before_lands = land_tiers(await client.empire_overview(username))
+    except Exception:  # noqa: BLE001
+        before_lands = {}
+
+    try:
+        result = await client.writ_pack_purchase(username, qty)
+    except Exception as exc:  # noqa: BLE001
+        # backend revalidates funds (e.g. "Insufficient EMP balance"): surface
+        # once, retry next hour — not a permanent failure
+        return f"=== Writ pack ===\nPurchase failed: {exc}"
+
+    lines = [str((result or {}).get("message") or f"Purchased {qty} pack(s).")]
+
+    try:
+        open_lines = await open_sealed(
+            client, username, max_opens=PACK_MAX_PER_TICK_LIMIT
+        )
+        lines.extend(open_lines)
+    except Exception as exc:  # noqa: BLE001
+        lines.append(f"Open failed: {exc}")
+
+    # land diff after opening (best effort)
+    try:
+        after = land_tiers(await client.empire_overview(username))
+        for lid in sorted(diff_lands(set(before_lands), set(after))):
+            tier = after.get(lid) or "?"
+            lines.append(f"New land: {tier} land_id {lid} — factories flow "
+                         "into normal automation (maintenance/claims/fulfillment)")
+    except Exception:  # noqa: BLE001
+        pass
+
+    text = "\n".join(lines).strip()
+    return f"=== Writ pack ===\n{text}" if text else None
