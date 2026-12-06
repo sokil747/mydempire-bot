@@ -45,6 +45,7 @@ from maintenance import collect_factories, TIER_ORDER
 from mde_api import MydEmpireClient, MydEmpireAPIError, RateLimitedError
 from daily_log import log_action
 import daily_log
+import iib
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 
@@ -140,6 +141,7 @@ async def cmd_start(message: Message) -> None:
         "/mint - claim Imperial Mint EMP and pay its maintenance\n"
         "/bank - Imperial Bank status + make today's Treasury Draw\n"
         "/diwali - Diwali festival: status + submit today's basket\n"
+        "/iib - Industrial Investment Board position + week status\n"
         "/publish - publish Daily Empire Report on Hive + claim reward\n"
         "/report - show today's activity report\n"
         "/help - this message",
@@ -824,6 +826,14 @@ async def _auto_redeem_goods() -> str:
     if not available and not skipped:
         return "=== Goods Redemption ===\nNo AVAILABLE goods to redeem."
 
+    # IIB steering: burn the weekly target industry's goods first and record
+    # the per-industry PV mix (ordering only; totals are unchanged).
+    target = (scheduler.get_data("iib_current_target") or {}).get("industry")
+    ordered_items = iib.order_by_industry(
+        [i for i in items if i.get("id") in set(available)], target
+    )
+    available = [i.get("id") for i in ordered_items]
+
     result = None
     if available:
         result = await api.goods_burn_redemption(
@@ -847,6 +857,8 @@ async def _auto_redeem_goods() -> str:
         line += f"\nEMP reward: {_num(result.get('empReward'))}"
     if result and result.get("productValue") is not None:
         line += f"\nProduct value: {_num(result.get('productValue'))}"
+    if available:
+        line += f"\n{iib.burn_summary(ordered_items, target)}"
     return line
 
 
@@ -1552,6 +1564,16 @@ async def _diwali_startup_check() -> None:
 
 
 @dp.message(Command("diwali"))
+async def cmd_iib(message: Message) -> None:
+    """IIB position/status on demand."""
+    await message.bot.send_chat_action(
+        chat_id=message.chat.id, action=ChatAction.TYPING
+    )
+    text = await iib.position_text(api, config.HIVE_USERNAME)
+    await _reply(message, html.escape(text))
+
+
+@dp.message(Command("diwali"))
 async def cmd_diwali(message: Message) -> None:
     """Diwali status + submit today's basket."""
     try:
@@ -1627,6 +1649,138 @@ async def _check_redeem_auto() -> None:
         await _auto_redeem_goods()
     except Exception as exc:  # noqa: BLE001
         logger.warning("hourly auto-redeem failed: %s", exc)
+
+
+async def _check_iib_auto() -> None:
+    """IIB free-IIC automation: weekly invest, history cache, settlement.
+
+    Called from the scheduler loop every GOODS_SCHEDULER_REFRESH_SECONDS.
+    One /history request at most per tick; every branch fails independently.
+    """
+    if not config.IIB_ENABLED:
+        return
+    now = datetime.now(timezone.utc)
+
+    # one /history fetch guards all three gates; skip when all are closed
+    last_hist = scheduler.get_planned("iib_last_history")
+    last_week_try = scheduler.get_planned("iib_last_week_try")
+    last_settle = scheduler.get_planned("iib_settle_last_check")
+    watcher_due = (
+        last_hist is None
+        or (now - last_hist).total_seconds() >= intervals.IIB_CHECK_MIN_SECONDS
+    )
+    weekly_due = (
+        last_week_try is None
+        or (now - last_week_try).total_seconds() >= intervals.IIB_TICK_GAP_SECONDS
+    )
+    settle_due = (
+        last_settle is None
+        or (now - last_settle).total_seconds() >= intervals.IIB_SETTLE_CHECK_SECONDS
+    )
+    if not (watcher_due or weekly_due or settle_due):
+        return
+
+    try:
+        week_id, _ends, grouped = await iib.snapshot_history(api)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("iib auto: history fetch failed: %s", exc)
+        if weekly_due:
+            scheduler.set_planned("iib_last_week_try", now)
+        if settle_due:
+            scheduler.set_planned("iib_settle_last_check", now)
+        return
+    if watcher_due:
+        scheduler.set_planned("iib_last_history", now)
+        if week_id is not None:
+            rows = [r for rows_ in grouped.values() for r in rows_]
+            added = iib.append_rows_csv(iib.history_csv_path(), rows)
+            if added:
+                logger.info("iib: cached %d history rows (week %s)", added, week_id)
+
+    # ---- weekly cycle ----
+    if weekly_due and week_id is not None:
+        scheduler.set_planned("iib_last_week_try", now)
+        attempted = scheduler.get_data("iib_last_week_attempt") or {}
+        attempts = int((scheduler.get_data("iib_grant_attempts") or {}).get("n") or 0)
+        if attempted.get("weekId") != week_id and attempts < intervals.IIB_GRANT_MAX_ATTEMPTS:
+            try:
+                text, meta = await iib.weekly_cycle(api, config.HIVE_USERNAME)
+            except iib.GrantPendingError as exc:
+                attempts += 1
+                scheduler.set_data("iib_grant_attempts", {"n": attempts})
+                if attempts >= intervals.IIB_GRANT_MAX_ATTEMPTS:
+                    await _notify(
+                        "=== IIB ===\nFree grant never appeared this week "
+                        f"(gave up after {attempts} attempts). Last error: {exc}"
+                    )
+                    scheduler.set_data("iib_last_week_attempt", {"weekId": week_id})
+                else:
+                    logger.info("iib: grant pending (%d/%d): %s",
+                                attempts, intervals.IIB_GRANT_MAX_ATTEMPTS, exc)
+                return
+            except Exception as exc:  # noqa: BLE001
+                attempts += 1
+                scheduler.set_data("iib_grant_attempts", {"n": attempts})
+                logger.warning("iib auto: weekly cycle failed: %s", exc)
+                if attempts >= intervals.IIB_GRANT_MAX_ATTEMPTS:
+                    scheduler.set_data("iib_last_week_attempt", {"weekId": week_id})
+                return
+            if meta.get("industry"):
+                await _notify(text)
+                scheduler.set_data("iib_current_target", meta)
+                logger.info("iib: invested free grant in %s", meta["industry"])
+            elif meta.get("warning"):
+                today = now.strftime("%Y-%m-%d")
+                warned = scheduler.get_data("iib_warn_date") or {}
+                if warned.get("date") != today:
+                    await _notify(text)
+                scheduler.set_data("iib_warn_date", {"date": today})
+            # settled loop or settled-invested: stop re-attempting this week
+            scheduler.set_data("iib_last_week_attempt", {"weekId": week_id})
+            if attempts:
+                scheduler.set_data("iib_grant_attempts", {"n": 0})
+
+    # ---- settlement ----
+    if settle_due and week_id is not None:
+        scheduler.set_planned("iib_settle_last_check", now)
+        recorded = scheduler.get_data("iib_last_settlement") or {}
+        if recorded.get("weekId") != week_id:
+            text, meta = await iib.settlement_text(api, config.HIVE_USERNAME)
+            if text and meta:
+                target = (scheduler.get_data("iib_current_target") or {}).get(
+                    "industry", ""
+                )
+                payload = dict(meta)
+                payload["weekId"] = week_id
+                payload["industry"] = target
+                scheduler.set_data("iib_settlement", payload)
+                scheduler.set_data("iib_last_settlement", {"weekId": week_id})
+                scheduler.set_data("iib_current_target", {})
+                scheduler.set_data("iib_last_week_attempt", {})
+                scheduler.set_data("iib_grant_attempts", {"n": 0})
+                log_action(
+                    "IIB settlement",
+                    emp=float(meta.get("emp") or 0),
+                    detail=f"week {payload['weekEndsAt'][:10]}, target {target or '?'}",
+                )
+                await _notify(text)
+
+    # ---- Sunday evening eligibility pre-check (UTC) ----
+    if now.weekday() == 6 and now.hour >= 20:
+        today = now.strftime("%Y-%m-%d")
+        warned = scheduler.get_data("iib_warn_date") or {}
+        if warned.get("date") != today:
+            try:
+                eligibility = await api.iib_eligibility(config.HIVE_USERNAME)
+                if eligibility.get("eligible") is not True:
+                    await _notify(
+                        "=== IIB ===\nHeads-up: EP/day below 1,000 this "
+                        "Sunday — the free weekly IIC grant needs it after "
+                        "Monday 00:00 UTC."
+                    )
+                scheduler.set_data("iib_warn_date", {"date": today})
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("iib auto: sunday eligibility check failed: %s", exc)
 
 
 async def _check_bank_draw_auto() -> None:
@@ -2200,6 +2354,10 @@ async def _run_daily_tasks_text():
         parts.append(await status_text(api))
     except Exception as exc:  # noqa: BLE001
         parts.append(f"Diwali failed: {exc}")
+    try:
+        parts.append(await iib.position_text(api, config.HIVE_USERNAME))
+    except Exception as exc:  # noqa: BLE001
+        parts.append(f"IIB failed: {exc}")
     return "\n\n".join(parts)
 
 
@@ -2591,6 +2749,10 @@ async def _scheduler_loop() -> None:
             await _check_redeem_auto()
         except Exception as exc:  # noqa: BLE001
             logger.warning("redeem auto check failed: %s", exc)
+        try:
+            await _check_iib_auto()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("iib auto check failed: %s", exc)
         await asyncio.sleep(intervals.GOODS_SCHEDULER_REFRESH_SECONDS)
 
 

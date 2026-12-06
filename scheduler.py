@@ -70,3 +70,18 @@ def planned_seconds_until(key: str) -> float | None:
     if when is None:
         return None
     return (when - _now()).total_seconds()
+
+
+def get_data(key: str) -> dict | None:
+    """Raw JSON dict value under ``key`` (IIB feature state), else None."""
+    with _LOCK:
+        raw = _load().get(key)
+    return raw if isinstance(raw, dict) else None
+
+
+def set_data(key: str, data: dict) -> None:
+    """Store a raw JSON dict under ``key`` (IIB feature state)."""
+    with _LOCK:
+        state = _load()
+        state[key] = data
+        _save(state)
