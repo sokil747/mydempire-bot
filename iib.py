@@ -309,16 +309,21 @@ class GrantPendingError(Exception):
 
 
 def _micro(value) -> str:
-    """Human-readable IIC amount from a micro-unit value (3-dp trim)."""
+    """Human-readable IIC amount from a micro-unit value (3-dp, board-style).
+
+    Mirrors the web board's own micro() formatter; rounding carries into
+    the integer part (999,999,940 → "1000").
+    """
     if value is None:
         return "?"
     if not isinstance(value, int):
         if not (isinstance(value, str) and value.strip().isdigit() and value.strip()):
             return str(value)
         value = int(value)
-    whole, micro = divmod(value, 1_000_000)
-    frac = str((micro + 500) // 1000).zfill(3).rstrip("0")
-    return f"{whole}.{frac}" if frac else f"{whole}"
+    total = (value + 500) // 1000
+    whole, frac = total // 1000, total % 1000
+    tail = str(frac).zfill(3).rstrip("0")
+    return f"{whole}.{tail}" if tail else f"{whole}"
 
 
 def _label(industry: str) -> str:
