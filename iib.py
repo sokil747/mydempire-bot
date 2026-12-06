@@ -19,6 +19,7 @@ HIVE is never spent on IIC: there is deliberately no purchase/trade code path
 
 from dataclasses import dataclass
 import csv
+import statistics
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -161,3 +162,93 @@ def load_recent(path: Path | str) -> list[Row]:
                 continue
     rows.sort(key=lambda r: (r.published_at, r.interval_index))
     return rows
+
+
+# ---------------------------------------------------------------------------
+
+
+def scores(industries: dict, window: int = 36) -> dict[str, float]:
+    """Deterministic-edge score per industry, from recent history rows.
+
+    Score = sum of (factory_bps + production_bps + demand_bps) over the last
+    `window` rows that carry signal data (older rows have none and are
+    skipped). The random component is deliberately excluded: it is
+    zero-mean noise by design.
+    """
+    out: dict[str, float] = {}
+    for industry, rows in (industries or {}).items():
+        with_sig = [
+            r for r in (rows or [])
+            if r.factory_bps is not None or r.production_bps is not None
+            or r.demand_bps is not None
+        ]
+        recent = with_sig[-window:] if window and window > 0 else with_sig
+        out[industry] = float(sum(
+            (r.factory_bps or 0) + (r.production_bps or 0) + (r.demand_bps or 0)
+            for r in recent
+        ))
+    return out
+
+
+def _drift_stddev(rows: list[Row]) -> float:
+    vals = [
+        (r.factory_bps or 0) + (r.production_bps or 0) + (r.demand_bps or 0)
+        for r in rows
+        if r.factory_bps is not None or r.production_bps is not None
+        or r.demand_bps is not None
+    ]
+    if len(vals) < 2:
+        return float("inf")
+    return statistics.pstdev(vals)
+
+
+def pick_target(
+    industries: dict,
+    week_change_pct: dict[str, float] | None = None,
+    override: str = "auto",
+    window: int | None = None,
+) -> tuple[str, str]:
+    """Pick the weekly target industry; returns (industry, reason).
+
+    Order of preference:
+      1. config override (any of INDUSTRIES, case-insensitive)
+      2. highest deterministic-drift score (tie → lower bps volatility)
+      3. least-negative week change when there is no signal data at all
+    """
+    target_override = _norm(override)
+    if target_override in INDUSTRIES:
+        return target_override, f"config override ({config.IIB_TARGET_INDUSTRY})"
+
+    window = window if window else config.IIB_SCORE_UPDATES
+    sc = scores(industries, window=window)
+    if sc and any(v != 0.0 for v in sc.values()):
+        ranked = sorted(
+            INDUSTRIES,
+            key=lambda i: (-sc.get(i, 0.0), _drift_stddev((industries or {}).get(i) or [])),
+        )
+        best = ranked[0]
+        return best, (
+            f"best 3-day deterministic drift: {best} {sc.get(best, 0.0):+.0f} bps"
+        )
+
+    change = week_change_pct or {}
+    ranked = sorted(
+        INDUSTRIES,
+        key=lambda i: change[i] if i in change else float("-inf"),
+        reverse=True,
+    )
+    best = ranked[0]
+    pct = change.get(best)
+    if pct is not None:
+        return best, f"no signal data; least-negative week change ({best} {pct:+.2f}%)"
+    return best, "no signal data; stable default order"
+
+
+def week_of(now_utc: datetime) -> str:
+    """ISO date of the UTC week's Monday."""
+    monday = (now_utc - timedelta(days=now_utc.weekday())).date()
+    return monday.isoformat()
+
+
+def needs_weekly_action(market_week_id: str, invested_week_ids: set[str]) -> bool:
+    return market_week_id not in (invested_week_ids or set())
