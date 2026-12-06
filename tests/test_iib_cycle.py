@@ -174,6 +174,36 @@ def test_settlement_text_no_row():
     assert text is None and meta is None
 
 
+def test_position_text_never_raises_on_weird_shapes():
+    class WeirdAPI:
+        async def iib_market(self):
+            return {"success": True, "active": True,
+                    "week": {"endsAt": "2026-12-14T00:00:00.000Z"},
+                    "prices": [{"industry": "food", "priceMicro": None}]}
+
+        async def iib_dashboard(self, username):
+            return {"success": True,
+                    "dashboard": {"freePosition": "garbage-not-a-dict",
+                                  "positions": ["x", 42, None]}}
+
+    text = asyncio.run(iib.position_text(WeirdAPI(), "tester"))
+    assert "=== IIB ===" in text  # graceful string, no exception
+
+
+def test_settlement_text_never_raises_on_weird_shapes():
+    class WeirdAPI:
+        async def iib_leaderboard(self):
+            return {"success": True, "previous": {"week": {},
+                    "players": [{"username": "tester",
+                                 "rewardMicro": "abc",
+                                 "returnPercent": "not-a-number"}]}}
+
+    text, meta = asyncio.run(iib.settlement_text(WeirdAPI(), "tester"))
+    assert text is not None  # renders with "—" instead of exploding
+    assert "—" in text
+    assert meta["returnPercent"] is None
+
+
 def test_micro_formatting():
     # board display semantics: micro units → IIC with 3-dp rounding carry
     assert iib._micro("1234567890") == "1234.568"

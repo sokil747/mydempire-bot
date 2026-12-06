@@ -3,7 +3,7 @@ import html
 import logging
 import random
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from aiogram import Bot, Dispatcher, F
@@ -1563,14 +1563,18 @@ async def _diwali_startup_check() -> None:
         logger.warning("diwali startup check failed: %s", exc)
 
 
-@dp.message(Command("diwali"))
+@dp.message(Command("iib"))
 async def cmd_iib(message: Message) -> None:
     """IIB position/status on demand."""
-    await message.bot.send_chat_action(
-        chat_id=message.chat.id, action=ChatAction.TYPING
-    )
-    text = await iib.position_text(api, config.HIVE_USERNAME)
-    await _reply(message, html.escape(text))
+    try:
+        await message.bot.send_chat_action(
+            chat_id=message.chat.id, action=ChatAction.TYPING
+        )
+        text = await iib.position_text(api, config.HIVE_USERNAME)
+        await _reply(message, html.escape(text))
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("iib command failed: %s", exc)
+        await _safe_reply(message, f"Status unavailable: {exc}")
 
 
 @dp.message(Command("diwali"))
@@ -1684,6 +1688,8 @@ async def _check_iib_auto() -> None:
         week_id, _ends, grouped = await iib.snapshot_history(api)
     except Exception as exc:  # noqa: BLE001
         logger.warning("iib auto: history fetch failed: %s", exc)
+        if watcher_due:
+            scheduler.set_planned("iib_last_history", now)
         if weekly_due:
             scheduler.set_planned("iib_last_week_try", now)
         if settle_due:
@@ -1697,12 +1703,36 @@ async def _check_iib_auto() -> None:
             if added:
                 logger.info("iib: cached %d history rows (week %s)", added, week_id)
 
+    if week_id is None:
+        # Off-season / inactive market: no weekly or settlement work is
+        # possible — arm the timers so the next tick doesn't re-fetch.
+        if weekly_due:
+            scheduler.set_planned("iib_last_week_try", now)
+        if settle_due:
+            scheduler.set_planned("iib_settle_last_check", now)
+        return
+
     # ---- weekly cycle ----
-    if weekly_due and week_id is not None:
-        scheduler.set_planned("iib_last_week_try", now)
+    if weekly_due:
         attempted = scheduler.get_data("iib_last_week_attempt") or {}
-        attempts = int((scheduler.get_data("iib_grant_attempts") or {}).get("n") or 0)
-        if attempted.get("weekId") != week_id and attempts < intervals.IIB_GRANT_MAX_ATTEMPTS:
+        prior_week = attempted.get("weekId")
+        if prior_week and prior_week != week_id:
+            # a recorded PREVIOUS week means rollover: the retry budget
+            # starts fresh (never re-arms the cap from an earlier week)
+            scheduler.set_data("iib_grant_attempts", {"n": 0})
+            attempts = 0
+        else:
+            attempts = int((scheduler.get_data("iib_grant_attempts") or {}).get("n") or 0)
+        if (
+            attempted.get("weekId") == week_id
+            or attempts >= intervals.IIB_GRANT_MAX_ATTEMPTS
+        ):
+            # resolved this week already (invested / warned / capped): no
+            # re-arm — the watcher and settlement gates drive the fetches,
+            # this section stays a cheap state check.
+            pass
+        else:
+            scheduler.set_planned("iib_last_week_try", now)
             try:
                 text, meta = await iib.weekly_cycle(api, config.HIVE_USERNAME)
             except iib.GrantPendingError as exc:
@@ -1723,6 +1753,10 @@ async def _check_iib_auto() -> None:
                 scheduler.set_data("iib_grant_attempts", {"n": attempts})
                 logger.warning("iib auto: weekly cycle failed: %s", exc)
                 if attempts >= intervals.IIB_GRANT_MAX_ATTEMPTS:
+                    await _notify(
+                        "=== IIB ===\nWeekly cycle stopped this week after "
+                        f"{attempts} failed attempts. Last error: {exc}"
+                    )
                     scheduler.set_data("iib_last_week_attempt", {"weekId": week_id})
                 return
             if meta.get("industry"):
@@ -1735,7 +1769,7 @@ async def _check_iib_auto() -> None:
                 if warned.get("date") != today:
                     await _notify(text)
                 scheduler.set_data("iib_warn_date", {"date": today})
-            # settled loop or settled-invested: stop re-attempting this week
+            # settle this week's loop: invest done, warned, or no-position
             scheduler.set_data("iib_last_week_attempt", {"weekId": week_id})
             if attempts:
                 scheduler.set_data("iib_grant_attempts", {"n": 0})

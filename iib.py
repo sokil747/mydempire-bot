@@ -411,93 +411,111 @@ async def weekly_cycle(client, username: str) -> tuple[str | None, dict]:
 
 
 async def position_text(client, username: str) -> str:
-    """Compact position/status line for reports and the /iib command."""
+    """Compact position/status line for reports and the /iib command.
+
+    Never raises: any unexpected dashboard/market shape degrades to the
+    graceful "unavailable" string instead (Reports/cmd must not go silent).
+    """
+    def _broken(reason: str) -> str:
+        return f"=== IIB ===\nPosition text unavailable ({reason})."
+
     try:
         market = await client.iib_market()
         dash = (await client.iib_dashboard(username) or {}).get("dashboard") or {}
     except Exception:  # noqa: BLE001
         return "=== IIB ===\nMarket data unavailable right now."
-    if (market or {}).get("active") is not True:
-        return "=== IIB ===\nMarket inactive (no open week)."
-    prices = {
-        str(p.get("industry")): _parse_int(p.get("priceMicro"))
-        for p in (market or {}).get("prices") or []
-    }
-    lines: list[str] = []
-    for pos in (dash.get("freePosition") and [dash["freePosition"]] or []):
-        price = prices.get(pos.get("industry"))
-        if price and pos.get("valueMicro") is not None:
-            value = _parse_int(pos.get("valueMicro"))
-            invested = _parse_int(pos.get("investedMicro"))
+    try:
+        if (market or {}).get("active") is not True:
+            return "=== IIB ===\nMarket inactive (no open week)."
+        prices = {
+            str(p.get("industry")): _parse_int(p.get("priceMicro"))
+            for p in (market or {}).get("prices") or []
+        }
+        lines: list[str] = []
+        free = dash.get("freePosition")
+        if free and isinstance(free, dict):
+            industry = str(free.get("industry") or "?")
+            value = _parse_int(free.get("valueMicro"))
+            invested = _parse_int(free.get("investedMicro"))
             pct: float | None = None
             if value and invested:
                 pct = (value / invested - 1) * 100
-            reward = _micro(pos.get("rewardMicro"))
+            reward = _micro(free.get("rewardMicro"))
             if pct is None:
                 lines.append(
-                    f"Free position: {_label(pos['industry'])} "
+                    f"Free position: {_label(industry)} "
                     f"{_micro(value)} IIC (est. {reward} EMP, locked until reset)"
                 )
             else:
                 sign = "+" if pct >= 0 else ""
                 lines.append(
-                    f"Free position: {_label(pos['industry'])} "
+                    f"Free position: {_label(industry)} "
                     f"{_micro(value)} IIC ({sign}{pct:.2f}% week, est. {reward} EMP)"
                 )
-    for pos in dash.get("positions") or []:
-        price = prices.get(pos.get("industry"))
-        units = _parse_int(pos.get("unitsMicro"))
-        if price and units:
-            value = units * price // 1_000_000
-            lines.append(
-                f"Purchased: {_label(pos['industry'])} {_micro(value)} IIC"
-            )
-    body = "\n".join(lines) if lines else "No open position this week."
-    ends = ((market or {}).get("week") or {}).get("endsAt") or ""
-    when = ""
-    if ends:
-        try:
-            end_dt = datetime.fromisoformat(ends.replace("Z", "+00:00"))
-            remain = end_dt - datetime.now(timezone.utc)
-            hours = int(remain.total_seconds() // 3600)
-            when = (f"\nWeek ends {end_dt.strftime('%Y-%m-%d %H:%M UTC')} "
-                    f"(in {hours // 24}d {hours % 24}h)")
-        except ValueError:
-            when = f"\nWeek ends {ends}"
-    return "=== IIB ===\n" + body + ("" if body.startswith("No open") else "") + when
+        for pos in dash.get("positions") or []:
+            if not isinstance(pos, dict):
+                continue
+            price = prices.get(str(pos.get("industry")))
+            units = _parse_int(pos.get("unitsMicro"))
+            if price and units:
+                value = units * price // 1_000_000
+                lines.append(
+                    f"Purchased: {_label(str(pos.get('industry')))} "
+                    f"{_micro(value)} IIC"
+                )
+        body = "\n".join(lines) if lines else "No open position this week."
+        ends = ((market or {}).get("week") or {}).get("endsAt") or ""
+        when = ""
+        if ends:
+            try:
+                end_dt = datetime.fromisoformat(str(ends).replace("Z", "+00:00"))
+                hours = int((end_dt - datetime.now(timezone.utc)).total_seconds() // 3600)
+                when = (f"\nWeek ends {end_dt.strftime('%Y-%m-%d %H:%M UTC')} "
+                        f"(in {max(hours, 0) // 24}d {max(hours, 0) % 24}h)")
+            except (ValueError, TypeError):
+                when = f"\nWeek ends {ends}"
+        return "=== IIB ===\n" + body + when
+    except Exception:  # noqa: BLE001
+        return _broken("unexpected dashboard shape")
 
 
 async def settlement_text(client, username: str) -> tuple[str | None, dict | None]:
     """Previous settled week's own leaderboard row (for logging + Sheets).
 
+    Never raises: any API or payload problem returns (None, None).
     The public board row exposes reward + overall return; the invested
     industry comes from the persisted weekly target (see main.py wiring).
     """
     try:
         board = await client.iib_leaderboard()
+        prev = (board or {}).get("previous") or {}
+        week = prev.get("week") or {}
+        ends = str(week.get("endsAt") or "")
+        own = next(
+            (p for p in (prev.get("players") or [])
+             if isinstance(p, dict)
+             and str(p.get("username") or "").replace("@", "").lower()
+             == username.lower()),
+            None,
+        )
+        if own is None:
+            return None, None
+        reward = _micro(own.get("rewardMicro"))
+        ret = own.get("returnPercent")
+        try:
+            ret_num = None if ret is None else float(ret)
+        except (TypeError, ValueError):
+            ret_num = None
+        ret_txt = "—" if ret_num is None else f"{ret_num:+.2f}%"
+        text = (f"=== IIB settlement ===\nWeek ending {ends[:10]}: "
+                f"{reward} EMP · overall return {ret_txt}")
+        emp = _parse_int(own.get("rewardMicro"))
+        emp_icu = round(emp / 1_000_000, 4) if emp is not None else 0.0
+        meta = {
+            "weekEndsAt": ends,
+            "emp": emp_icu,
+            "returnPercent": ret_num,
+        }
+        return text, meta
     except Exception:  # noqa: BLE001
         return None, None
-    prev = (board or {}).get("previous") or {}
-    week = prev.get("week") or {}
-    ends = str(week.get("endsAt") or "")
-    own = next(
-        (p for p in (prev.get("players") or [])
-         if str(p.get("username") or "").replace("@", "").lower()
-         == username.lower()),
-        None,
-    )
-    if own is None:
-        return None, None
-    reward = _micro(own.get("rewardMicro"))
-    ret = own.get("returnPercent")
-    ret_txt = "—" if ret is None else f"{float(ret):+.2f}%"
-    text = (f"=== IIB settlement ===\nWeek ending {ends[:10]}: "
-            f"{reward} EMP · overall return {ret_txt}")
-    emp = _parse_int(own.get("rewardMicro"))
-    emp_icu = round(emp / 1_000_000, 4) if emp is not None else 0.0
-    meta = {
-        "weekEndsAt": ends,
-        "emp": emp_icu,
-        "returnPercent": None if ret is None else float(ret),
-    }
-    return text, meta
