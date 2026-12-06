@@ -93,3 +93,94 @@ def affordable_quantity(
         ):
             return n
     return 0
+
+
+# ---------------------------------------------------------------------------
+
+
+def land_ids(overview: dict) -> set[int]:
+    """int land_id set from an empire-overview payload (shape-tolerant)."""
+    if not isinstance(overview, dict):
+        return set()
+    out: set[int] = set()
+    for land in (overview.get("lands") or []):
+        if not isinstance(land, dict):
+            continue
+        lid = land.get("land_id")
+        if lid is None:
+            continue
+        try:
+            out.add(int(lid))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def diff_lands(before: set[int], after: set[int]) -> set[int]:
+    return (after or set()) - (before or set())
+
+
+def _fmt_drop(item) -> str | None:
+    """One drop item → short text; None when not recognisable."""
+    if not isinstance(item, dict):
+        return None
+    kind = str(item.get("type") or "").strip().upper()
+    tier = str(item.get("land_tier") or item.get("blueprint_tier") or "").strip()
+    industry = str(item.get("industry") or "").strip()
+    name = str(item.get("name") or "").strip()
+    amount = item.get("amount")
+    if kind in ("LAND", "LAND_NFT", "LAND_NFTS") or tier.startswith("L"):
+        return f"land {tier or '?'}"
+    if "BLUEPRINT" in kind:
+        return "blueprint" + (f" {tier}" if tier else "") + (f" {industry}" if industry else "")
+    if "RELIC" in kind:
+        return "relic" + (f" {name}" if name else "")
+    if "WRIT" in kind:
+        return "writ"
+    if "EMP" in kind and amount is not None:
+        return f"EMP {_num(amount):.0f}"
+    if kind == "CRATE":
+        return "crate"
+    return None
+
+
+def summarize_open_response(data) -> str:
+    """One human line per opened pack; degrades gracefully on any shape."""
+    lines: list[str] = []
+    items: list = []
+    if isinstance(data, dict):
+        items = (data.get("rewards") or data.get("contents") or data.get("drops")
+                 or data.get("items") or [])
+        if isinstance(items, dict):
+            items = [items]
+    elif isinstance(data, list):
+        items = data
+    if isinstance(items, list):
+        for item in items:
+            text = _fmt_drop(item)
+            if text:
+                lines.append(text)
+    if not lines:
+        return "Pack opened."
+    return "Pack opened: " + ", ".join(lines) + "."
+
+
+async def open_sealed(client, username: str, max_opens: int = 6) -> list[str]:
+    """Open every sealed pack (max `max_opens` calls), return summary lines.
+
+    Re-reads the unopened count each loop so a slow backend credit is
+    picked up on the next tick, and a stuck count cannot loop forever.
+    """
+    summaries: list[str] = []
+    for _ in range(max(1, int(max_opens))):
+        try:
+            sealed = await client.unopened_packs(username)
+            total = _int((sealed or {}).get("totalUnopenedPacks"))
+            if total <= 0:
+                break
+            opened = await client.open_pack(username)
+        except Exception as exc:  # noqa: BLE001
+            summaries.append(f"Open failed: {exc}")
+            break
+        summaries.append(summarize_open_response(opened))
+    return summaries
